@@ -1,0 +1,16 @@
+# Virtual environment
+.venv/
+venv/
+
+# Environment variables & secrets
+.env
+
+# Local databases & vector store
+data/
+*.db
+*.sqlite3
+
+# Python cache & test artifacts
+__pycache__/
+*.py[cod]
+.pytest_cache/
