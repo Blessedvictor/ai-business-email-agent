@@ -1,6 +1,7 @@
 # Virtual environment
 .venv/
 venv/
+frontend/node_modules/
 
 # Environment variables & secrets
 .env

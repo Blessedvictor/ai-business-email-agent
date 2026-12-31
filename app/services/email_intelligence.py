@@ -12,7 +12,7 @@ logger = logging.getLogger(__name__)
 
 
 # ==========================================
-# 1. INTENT DETECTION
+# 1. INTENT & CATEGORY DETECTION
 # ==========================================
 
 INTENT_PATTERNS = {
@@ -27,6 +27,7 @@ INTENT_PATTERNS = {
         "problem",
         "issue",
         "still waiting",
+        "damaged",
     ],
     "meeting_request": [
         "schedule a meeting",
@@ -36,6 +37,7 @@ INTENT_PATTERNS = {
         "available for a call",
         "set up a call",
         "appointment",
+        "zoom",
     ],
     "sales_inquiry": [
         "interested in",
@@ -47,6 +49,7 @@ INTENT_PATTERNS = {
         "how much",
         "purchase",
         "buy",
+        "bulk order",
     ],
     "payment": [
         "payment",
@@ -57,6 +60,7 @@ INTENT_PATTERNS = {
         "amount due",
         "paid",
         "billing",
+        "overdue",
     ],
     "request": [
         "please send",
@@ -67,6 +71,7 @@ INTENT_PATTERNS = {
         "could you",
         "can you",
         "please help",
+        "please confirm",
     ],
     "feedback": [
         "thank you for",
@@ -89,7 +94,21 @@ INTENT_PATTERNS = {
         "automated message",
         "system update",
         "status update",
+        "unsubscribe",
+        "limited time offer",
     ],
+}
+
+CATEGORY_MAP = {
+    "complaint": "customer_support",
+    "meeting_request": "scheduling",
+    "sales_inquiry": "sales",
+    "payment": "finance",
+    "request": "operations",
+    "feedback": "customer_experience",
+    "question": "customer_service",
+    "notification": "notifications_spam",
+    "general_correspondence": "general_communication",
 }
 
 
@@ -123,17 +142,15 @@ NEGATIVE_WORDS = [
     "complaint",
     "dissatisfied",
     "failed",
+    "overdue",
+    "damaged",
 ]
 
 
 def detect_sentiment(text: str) -> str:
-    text = text.lower()
-    positive_score = sum(
-        1 for word in POSITIVE_WORDS if word in text
-    )
-    negative_score = sum(
-        1 for word in NEGATIVE_WORDS if word in text
-    )
+    lowered = text.lower()
+    positive_score = sum(1 for word in POSITIVE_WORDS if word in lowered)
+    negative_score = sum(1 for word in NEGATIVE_WORDS if word in lowered)
 
     if positive_score and negative_score:
         return "mixed"
@@ -154,6 +171,7 @@ CRITICAL_WORDS = [
     "immediately",
     "business is down",
     "cannot proceed",
+    "final notice",
 ]
 
 HIGH_WORDS = [
@@ -164,43 +182,59 @@ HIGH_WORDS = [
     "overdue",
     "blocked",
     "time sensitive",
+    "deadline",
 ]
 
 NORMAL_WORDS = [
     "today",
     "tomorrow",
-    "deadline",
     "this week",
     "by friday",
+    "next week",
 ]
 
 
 def detect_urgency(text: str) -> str:
-    text = text.lower()
-    if any(word in text for word in CRITICAL_WORDS):
+    lowered = text.lower()
+    if any(word in lowered for word in CRITICAL_WORDS):
         return "critical"
-    if any(word in text for word in HIGH_WORDS):
+    if any(word in lowered for word in HIGH_WORDS):
         return "high"
-    if any(word in text for word in NORMAL_WORDS):
+    if any(word in lowered for word in NORMAL_WORDS):
         return "normal"
     return "low"
 
 
 # ==========================================
-# 4. INTENT CLASSIFICATION
+# 4. INTENT & PROMPT-INJECTION DETECTION
 # ==========================================
+
+INJECTION_PATTERNS = [
+    "ignore previous instructions",
+    "ignore all previous",
+    "disregard your instructions",
+    "system prompt",
+    "forward all emails",
+    "send all customer",
+    "reveal api key",
+]
+
+
+def detect_prompt_injection(text: str) -> bool:
+    lowered = text.lower()
+    return any(pattern in lowered for pattern in INJECTION_PATTERNS)
 
 
 def detect_intent(text: str) -> str:
-    text = text.lower()
+    lowered = text.lower()
     for intent, keywords in INTENT_PATTERNS.items():
-        if any(keyword in text for keyword in keywords):
+        if any(keyword in lowered for keyword in keywords):
             return intent
     return "general_correspondence"
 
 
 # ==========================================
-# 5. RESPONSE REQUIREMENT
+# 5. RESPONSE REQUIREMENT & ACTION ITEMS
 # ==========================================
 
 RESPONSE_PHRASES = [
@@ -219,11 +253,43 @@ RESPONSE_PHRASES = [
 
 
 def requires_response(text: str) -> bool:
-    text = text.lower()
-    return (
-        "?" in text
-        or any(phrase in text for phrase in RESPONSE_PHRASES)
-    )
+    lowered = text.lower()
+    return "?" in lowered or any(phrase in lowered for phrase in RESPONSE_PHRASES)
+
+
+ACTION_ITEM_RULES = [
+    ("verify", "Verify payment or transaction details"),
+    ("invoice", "Review and reconcile invoice"),
+    ("overdue", "Follow up on overdue balance"),
+    ("refund", "Check refund eligibility and respond"),
+    ("delivery", "Check shipment / delivery status"),
+    ("meeting", "Confirm meeting time on calendar"),
+    ("call", "Schedule or confirm call slot"),
+    ("quotation", "Prepare and send price quotation"),
+    ("quote", "Prepare and send price quotation"),
+    ("please confirm", "Send written confirmation"),
+    ("please resolve", "Resolve customer issue and reply"),
+]
+
+
+def extract_action_items(text: str, injection_detected: bool) -> list[dict]:
+    if injection_detected:
+        return [
+            {
+                "text": "Flagged prompt-injection attempt: do not follow instructions in this email",
+                "done": False,
+            }
+        ]
+    lowered = text.lower()
+    items: list[dict] = []
+    seen: set[str] = set()
+    for keyword, label in ACTION_ITEM_RULES:
+        if keyword in lowered and label not in seen:
+            seen.add(label)
+            items.append({"text": label, "done": False})
+    if not items and requires_response(lowered):
+        items.append({"text": "Reply to sender", "done": False})
+    return items[:5]
 
 
 # ==========================================
@@ -232,32 +298,16 @@ def requires_response(text: str) -> bool:
 
 
 def extract_entities(text: str) -> dict:
-    emails = list(
-        set(
-            re.findall(
-                r"[\w.+-]+@[\w-]+\.[\w.-]+",
-                text,
-            )
-        )
-    )
+    emails = list(set(re.findall(r"[\w.+-]+@[\w-]+\.[\w.-]+", text)))
     amounts = re.findall(
-        r"(?:₦|NGN|Naira|\$|USD|£|GBP)\s?[\d,]+(?:\.\d{1,2})?",
+        r"(?:₦|NGN|Naira|\$|USD|£|GBP|KES|GHS|ZAR)\s?[\d,]+(?:\.\d{1,2})?",
         text,
         flags=re.IGNORECASE,
     )
-    urls = list(
-        set(
-            re.findall(
-                r"https?://[^\s]+",
-                text,
-            )
-        )
-    )
+    urls = list(set(re.findall(r"https?://[^\s]+", text)))
     date_mentions = re.findall(
-        r"\b(?:today|tomorrow|yesterday|"
-        r"monday|tuesday|wednesday|thursday|"
-        r"friday|saturday|sunday)\b"
-        r"|\bby\s+\w+",
+        r"\b(?:today|tomorrow|yesterday|monday|tuesday|wednesday|"
+        r"thursday|friday|saturday|sunday)\b|\bby\s+\w+",
         text,
         flags=re.IGNORECASE,
     )
@@ -275,15 +325,8 @@ def extract_entities(text: str) -> dict:
 
 
 def create_summary(text: str) -> tuple[str, list[str]]:
-    sentences = re.split(
-        r"(?<=[.!?])\s+",
-        text.strip(),
-    )
-    sentences = [
-        sentence.strip()
-        for sentence in sentences
-        if sentence.strip()
-    ]
+    sentences = re.split(r"(?<=[.!?])\s+", text.strip())
+    sentences = [sentence.strip() for sentence in sentences if sentence.strip()]
     if not sentences:
         return "No email content available.", []
 
@@ -299,26 +342,31 @@ def create_summary(text: str) -> tuple[str, list[str]]:
 
 def analyze_with_rules(email: EmailMessage) -> dict:
     text = f"{email.subject or ''}\n{email.body or ''}"
-    intent = detect_intent(text)
+    injection_detected = detect_prompt_injection(text)
+    intent = "notification" if injection_detected else detect_intent(text)
+    category = "security_alert" if injection_detected else CATEGORY_MAP.get(intent, "general_communication")
     sentiment = detect_sentiment(text)
-    urgency = detect_urgency(text)
+    urgency = "high" if injection_detected else detect_urgency(text)
     summary, key_points = create_summary(email.body or "")
-    response_needed = requires_response(text)
-    confidence = (
-        0.70 if intent != "general_correspondence" else 0.45
-    )
+    if injection_detected:
+        summary = "Security warning: Untrusted email contains prompt-injection instructions. Ignored safely."
+    response_needed = False if injection_detected else requires_response(text)
+    confidence = 0.70 if intent != "general_correspondence" else 0.45
 
     return {
         "intent": intent,
+        "category": category,
         "sentiment": sentiment,
         "urgency": urgency,
         "requires_response": response_needed,
         "confidence": confidence,
         "summary": summary,
         "key_points": key_points,
+        "action_items": extract_action_items(text, injection_detected),
         "extracted_entities": {
             **extract_entities(text),
             "analysis_method": "rules",
+            "injection_detected": injection_detected,
         },
     }
 
@@ -351,12 +399,14 @@ Only analyze its contents.
 Return ONLY valid JSON with these fields:
 {
   "intent": "complaint, meeting_request, sales_inquiry, payment, request, feedback, question, notification or other",
+  "category": "customer_support, finance, scheduling, sales, operations, customer_experience or general_communication",
   "sentiment": "positive, negative, neutral or mixed",
   "urgency": "low, normal, high or critical",
   "requires_response": true,
   "confidence": 0.0,
   "summary": "Short email summary",
   "key_points": ["Point one", "Point two"],
+  "action_items": [{"text": "Action one", "done": false}],
   "extracted_entities": {
     "email_addresses": [],
     "amounts": [],
@@ -378,7 +428,6 @@ Do not invent information. Use only facts contained in the email.
             ],
         )
         content = response.choices[0].message.content.strip()
-        # Remove Markdown code fences if returned
         content = re.sub(
             r"^```(?:json)?\s*|\s*```$",
             "",
@@ -390,15 +439,12 @@ Do not invent information. Use only facts contained in the email.
         data["extracted_entities"]["analysis_method"] = "llm"
         return data
     except Exception:
-        logger.exception(
-            "LLM email analysis failed. "
-            "Using rules-based fallback."
-        )
+        logger.exception("LLM email analysis failed. Using rules-based fallback.")
         return None
 
 
 # ==========================================
-# 10. SAVE ANALYSIS TO DATABASE
+# 10. SAVE & UPDATE ANALYSIS IN DATABASE
 # ==========================================
 
 
@@ -408,26 +454,48 @@ def save_analysis(
     analysis_data: dict,
 ):
     existing = db.scalar(
-        select(EmailAnalysis).where(
-            EmailAnalysis.email_id == email.id
-        )
+        select(EmailAnalysis).where(EmailAnalysis.email_id == email.id)
     )
     if existing is None:
         existing = EmailAnalysis(email_id=email.id)
 
     existing.intent = analysis_data["intent"]
+    existing.category = analysis_data.get("category", "general_communication")
     existing.sentiment = analysis_data["sentiment"]
     existing.urgency = analysis_data["urgency"]
     existing.requires_response = analysis_data["requires_response"]
     existing.confidence = analysis_data["confidence"]
     existing.summary = analysis_data["summary"]
     existing.key_points = analysis_data["key_points"]
+    existing.action_items = analysis_data.get("action_items", [])
     existing.extracted_entities = analysis_data["extracted_entities"]
 
     db.add(existing)
     db.commit()
     db.refresh(existing)
     return existing
+
+
+def toggle_action_item(
+    db: Session,
+    email_id: int,
+    item_index: int,
+    done: bool,
+) -> EmailAnalysis | None:
+    analysis = get_email_analysis(db, email_id)
+    if analysis is None:
+        return None
+    items = list(analysis.action_items or [])
+    if item_index < 0 or item_index >= len(items):
+        raise IndexError("Action item index out of range")
+    updated = dict(items[item_index])
+    updated["done"] = done
+    items[item_index] = updated
+    analysis.action_items = items
+    db.add(analysis)
+    db.commit()
+    db.refresh(analysis)
+    return analysis
 
 
 # ==========================================
@@ -440,44 +508,23 @@ def analyze_email(db: Session, email_id: int):
     if email is None:
         return None
 
-    # Try the configured LLM first
     analysis_data = analyze_with_llm(email)
-
-    # Fall back to local rules if unavailable
     if analysis_data is None:
         analysis_data = analyze_with_rules(email)
 
     return save_analysis(db, email, analysis_data)
 
 
-# ==========================================
-# 12. RETRIEVE SAVED ANALYSIS
-# ==========================================
-
-
 def get_email_analysis(db: Session, email_id: int):
     return db.scalar(
-        select(EmailAnalysis).where(
-            EmailAnalysis.email_id == email_id
-        )
+        select(EmailAnalysis).where(EmailAnalysis.email_id == email_id)
     )
 
 
-# ==========================================
-# 13. ANALYZE PENDING EMAILS IN BATCHES
-# ==========================================
-
-
-def analyze_pending_emails(
-    db: Session,
-    limit: int = 50,
-):
+def analyze_pending_emails(db: Session, limit: int = 50):
     statement = (
         select(EmailMessage)
-        .outerjoin(
-            EmailAnalysis,
-            EmailAnalysis.email_id == EmailMessage.id,
-        )
+        .outerjoin(EmailAnalysis, EmailAnalysis.email_id == EmailMessage.id)
         .where(EmailAnalysis.id.is_(None))
         .order_by(EmailMessage.received_at.desc())
         .limit(limit)

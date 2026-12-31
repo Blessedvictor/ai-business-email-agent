@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 
 from app.db.session import get_db
-from app.schemas.intelligence import EmailAnalysisResponse
+from app.schemas.intelligence import ActionItemToggle, EmailAnalysisResponse
 from app.services import email_intelligence
 
 router = APIRouter(
@@ -42,6 +42,28 @@ def get_analysis(
             status_code=404,
             detail="Analysis not found",
         )
+    return result
+
+
+@router.patch(
+    "/emails/{email_id}/action-items/{item_index}",
+    response_model=EmailAnalysisResponse,
+)
+def toggle_action_item(
+    email_id: int,
+    item_index: int,
+    payload: ActionItemToggle,
+    db: Session = Depends(get_db),
+):
+    try:
+        result = email_intelligence.toggle_action_item(
+            db, email_id, item_index, payload.done
+        )
+    except IndexError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    if result is None:
+        raise HTTPException(status_code=404, detail="Analysis not found")
     return result
 
 
